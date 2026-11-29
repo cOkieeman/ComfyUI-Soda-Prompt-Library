@@ -3,10 +3,25 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .library import FILTERS, Library
+from .library import COLLECTION_SOURCE, FILTERS, Library
 
 PREFIX = "/soda_prompt_library"
-_registered = False
+_library = None
+
+
+def get_library():
+    if _library is None:
+        raise RuntimeError("Soda 提示词库尚未初始化")
+    return _library
+
+
+def notify_collection(entry_id):
+    from server import PromptServer
+
+    PromptServer.instance.send_sync(
+        "soda_prompt_library.collected",
+        {"source": COLLECTION_SOURCE, "id": entry_id, "key": f"{COLLECTION_SOURCE}:{entry_id}"},
+    )
 
 
 def create_handlers(library):
@@ -59,10 +74,10 @@ def register_routes():
     import folder_paths
     from server import PromptServer
 
-    global _registered
-    if _registered:
+    global _library
+    if _library is not None:
         return
     library = Library(Path(__file__).parent, folder_paths.get_user_directory())
     for method, path, handler in create_handlers(library):
         PromptServer.instance.routes.route(method, path)(handler)
-    _registered = True
+    _library = library

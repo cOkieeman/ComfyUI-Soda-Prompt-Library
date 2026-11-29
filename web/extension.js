@@ -1,13 +1,16 @@
 import {app} from "../../scripts/app.js";
 import {api} from "../../scripts/api.js";
-import {openLibrary} from "./panel.js?v=0.4.5";
+import {openLibrary} from "./panel.js?v=0.4.6";
 import {restore, labels, supportsPromptWeights} from "./model.js?v=0.4.5";
 import {impactTargets, impactTarget, impactPromptText, sodaImportProblem, impactImportProblem, importImpactText} from "./impact.js?v=0.4.5";
 
 const stylesheet = document.createElement("link");
 stylesheet.rel = "stylesheet";
-stylesheet.href = new URL("./style.css?v=0.4.2", import.meta.url).href;
+stylesheet.href = new URL("./style.css?v=0.4.3", import.meta.url).href;
 document.head.append(stylesheet);
+
+const collectionUpdates = new EventTarget();
+api.addEventListener("soda_prompt_library.collected", () => collectionUpdates.dispatchEvent(new Event("change")));
 
 const targetLabel = node => node ? `#${node.id} · ${node.title}` : "请选择 Impact 节点";
 
@@ -85,6 +88,10 @@ app.registerExtension({
                 if (closePanel) return;
                 closePanel = openLibrary({
                     request: (url, options) => api.fetchApi(url, options),
+                    subscribeCollection: listener => {
+                        collectionUpdates.addEventListener("change", listener);
+                        return () => collectionUpdates.removeEventListener("change", listener);
+                    },
                     getText: () => text.value ?? "",
                     saved: this.properties.soda_library,
                     targetModel: this.properties.soda_model_family ?? this.properties.soda_library?.target_model ?? "",

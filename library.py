@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KINDS = ("character", "outfit", "content")
+COLLECTION_SOURCE = "user_collected"
 FILTERS = ("family", "undress", "intensity", "scene", "camera", "focal")
 MODEL_FAMILIES = ("anima", "krea2", "moss", "qwen")
 MODEL_STATUSES = ("verified", "untested", "not_recommended")
@@ -28,6 +29,10 @@ IMAGE_TYPES = {
 
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def collection_source(config):
+    return next((s for s in config["json_sources"] if s["id"] == COLLECTION_SOURCE), None)
 
 
 def model_info(value):
@@ -145,10 +150,15 @@ class Library:
         self.root = Path(root)
         self.user_directory = Path(user_directory)
         self.entries = {}
-        self.warnings = []
-        self.sources = []
+        self._warnings = []
+        self._sources = []
         self.revision = ""
         self._signature = None
+        self._collection_entries = {}
+        self._collection_warnings = []
+        self._collection_status = []
+        self._collection_revision = ""
+        self._collection_signature = None
         self._checked = 0.0
         self._lock = threading.RLock()
         self._catalog = {}
@@ -192,8 +202,16 @@ class Library:
         return config
 
     def warn(self, text):
-        if len(self.warnings) < 100:
-            self.warnings.append(text)
+        if len(self._warnings) < 100:
+            self._warnings.append(text)
+
+    @property
+    def sources(self):
+        return self._sources + self._collection_status
+
+    @property
+    def warnings(self):
+        return (self._warnings + self._collection_warnings)[:100]
 
     def signature(self, config):
         paths = [self.root / "config.json"]
@@ -202,12 +220,18 @@ class Library:
         if config.get("aaalice_db"):
             db = str(config["aaalice_db"])
             paths.extend(Path(p) for p in (db, db + "-wal"))
-        for source in config.get("json_sources", []):
+        for source in config["json_sources"]:
+            if source["id"] == COLLECTION_SOURCE:
+                continue
             paths.extend(sorted(Path(source["directory"]).glob("*.json")))
         for source in config.get("neons_sources", []):
             paths.append(Path(source["file"]))
             if source.get("manifest"):
                 paths.append(Path(source["manifest"]))
+        return self.file_signature(paths)
+
+    @staticmethod
+    def file_signature(paths):
         values = []
         for path in paths:
             try:
@@ -217,6 +241,13 @@ class Library:
                 values.append((str(path), None, None))
         return tuple(values)
 
+    def collection_signature(self, source):
+        if source is None:
+            return None
+        directory = Path(source["directory"])
+        paths = sorted(directory.glob("*.json"))
+        return source, directory.is_dir(), self.file_signature(paths)
+
     def refresh(self, force=False):
         with self._lock:
             if not force and time.monotonic() - self._checked < 2:
@@ -225,12 +256,16 @@ class Library:
             try:
                 config = self.config()
                 signature = self.signature(config)
+                source = collection_source(config)
+                collected_signature = self.collection_signature(source)
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                self.warnings = [f"配置读取失败，保留上次索引：{exc}"]
+                self._warnings = [f"配置读取失败，保留上次索引：{exc}"]
                 return
             if not force and signature == self._signature:
+                if collected_signature != self._collection_signature:
+                    self._load_collection(source, collected_signature)
                 return
-            self.entries, self.warnings, self.sources = {}, [], []
+            self.entries, self._warnings, self._sources = {}, [], []
             self._catalog = {}
             if config.get("display_catalog"):
                 try:
@@ -256,12 +291,13 @@ class Library:
             jobs += [
                 (s["id"], s.get("label", s["id"]), lambda s=s: self.load_json(s))
                 for s in config.get("json_sources", [])
+                if s["id"] != COLLECTION_SOURCE
             ]
             jobs += [
                 (s["id"], s.get("label", s["id"]), lambda s=s: self.load_neons(s))
                 for s in config.get("neons_sources", [])
             ]
-            seen = set()
+            seen = {COLLECTION_SOURCE} if source is not None else set()
             for source_id, label, load in jobs:
                 if not re.fullmatch(r"[a-zA-Z0-9_-]+", source_id) or source_id in seen:
                     self.warn(f"重复或无效的数据源 ID：{source_id}")
@@ -274,7 +310,7 @@ class Library:
                 except (OSError, ValueError, sqlite3.Error, KeyError, TypeError) as exc:
                     status = "unavailable"
                     self.warn(f"{label}：{exc}")
-                self.sources.append(
+                self._sources.append(
                     dict(
                         id=source_id,
                         label=label,
@@ -286,12 +322,56 @@ class Library:
                         ),
                     )
                 )
+            self._load_collection(source, collected_signature)
             self._signature = signature
             self.revision = hashlib.sha256(repr(signature).encode()).hexdigest()[:16]
 
+    def refresh_collection(self, source, key):
+        """Reload the writable source without advancing the checks for the other sources."""
+        with self._lock:
+            self._load_collection(source, self.collection_signature(source))
+            return key in self._collection_entries
+
+    def _load_collection(self, source, signature):
+        entries, warnings, sources = {}, [], []
+        if source is not None:
+            models = model_info(source.get("models"))
+            label = source.get("label", COLLECTION_SOURCE)
+
+            def warn(text):
+                if len(warnings) < 100:
+                    warnings.append(text)
+
+            def add(entry):
+                self._add(entry, entries, warn, models)
+
+            try:
+                self.load_json(source, add=add, warn=warn)
+                status = "ready"
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                status = "unavailable"
+                warn(f"{label}：{exc}")
+            sources.append(
+                dict(
+                    id=COLLECTION_SOURCE,
+                    label=label,
+                    status=status,
+                    count=len(entries),
+                    models=models,
+                    kinds=sorted({e.kind for e in entries.values()}),
+                )
+            )
+        self._collection_entries = dict(sorted(entries.items(), reverse=True))
+        self._collection_warnings, self._collection_status = warnings, sources
+        self._collection_signature = signature
+        self._collection_revision = hashlib.sha256(repr(signature).encode()).hexdigest()[:16]
+
     def add(self, entry):
-        if entry.key in self.entries:
-            self.warn(f"重复条目，保留先加载项：{entry.key}")
+        self._add(entry, self.entries, self.warn, self._source_models.get(entry.source, {}))
+
+    def _add(self, entry, entries, warn, models):
+        if entry.key in entries:
+            warn(f"重复条目，保留先加载项：{entry.key}")
             return
         overlay = self._catalog.get(entry.key, {})
         if not isinstance(overlay, dict):
@@ -302,16 +382,14 @@ class Library:
             if isinstance(value, str) and value.strip():
                 setattr(entry, name, value)
         entry.metadata["models"] = model_info(
-            overlay.get(
-                "models", entry.metadata.get("models", self._source_models.get(entry.source, {}))
-            )
+            overlay.get("models", entry.metadata.get("models", models))
         )
         preview_model = overlay.get("preview_model", entry.metadata.get("preview_model"))
         if isinstance(preview_model, str) and preview_model.strip():
             entry.metadata["preview_model"] = preview_model
         entry.__post_init__()
         entry.search += " " + original_title.casefold() + " " + original_category.casefold()
-        self.entries[entry.key] = entry
+        entries[entry.key] = entry
 
     def load_aaalice(self, config):
         path = Path(config["aaalice_db"]).resolve()
@@ -357,7 +435,9 @@ class Library:
                     )
                 )
 
-    def load_json(self, source):
+    def load_json(self, source, *, add=None, warn=None):
+        add = self.add if add is None else add
+        warn = self.warn if warn is None else warn
         directory = Path(source["directory"])
         if not directory.is_dir():
             raise FileNotFoundError("库目录不存在，可配置已有目录或添加本地 JSON")
@@ -379,7 +459,7 @@ class Library:
                 ):
                     raise ValueError("family、label 或 entries 类型不正确")
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                self.warn(f"跳过 {path.name}：{exc}")
+                warn(f"跳过 {path.name}：{exc}")
                 continue
             for index, row in enumerate(rows):
                 try:
@@ -409,7 +489,7 @@ class Library:
                         try:
                             preview = contained_image(preview_root, row["preview"])
                         except (ValueError, TypeError) as exc:
-                            self.warn(f"{entry_id} 预览不可用：{exc}")
+                            warn(f"{entry_id} 预览不可用：{exc}")
                     metadata = {k: row.get(k) for k in (*FILTERS, "nl")}
                     metadata["has_outfit"] = bool(row.get("outfit"))
                     metadata["usage"] = usage_from_row(row)
@@ -422,7 +502,7 @@ class Library:
                     title = row.get("title", entry_id)
                     if not isinstance(title, str):
                         raise ValueError("title 必须是文本")
-                    self.add(
+                    add(
                         Entry(
                             source["id"],
                             entry_id,
@@ -437,7 +517,7 @@ class Library:
                         )
                     )
                 except (ValueError, KeyError, TypeError) as exc:
-                    self.warn(f"跳过 {path.name} 第 {index + 1} 条：{exc}")
+                    warn(f"跳过 {path.name} 第 {index + 1} 条：{exc}")
 
     def load_neons(self, source):
         rows = read_json(source["file"])
@@ -511,7 +591,9 @@ class Library:
             target = params.get("target_model", "")
             if target and target not in MODEL_FAMILIES:
                 raise ValueError("未知模型系列")
-            pool = [e for e in self.entries.values() if e.kind == kind]
+            collection = params.get("source") == COLLECTION_SOURCE
+            entries = self._collection_entries if collection else self.entries
+            pool = [e for e in entries.values() if e.kind == kind]
             pool = [e for e in pool if matches_model(e, target, params.get("model_scope") == "all")]
             if params.get("source"):
                 pool = [e for e in pool if e.source == params["source"]]
@@ -560,18 +642,24 @@ class Library:
                 "model_filtering": True,
                 "sources": self.sources,
                 "warnings": self.warnings,
-                "revision": self.revision,
+                "revision": self._collection_revision if collection else self.revision,
             }
+
+    def _entry(self, key):
+        entries = (
+            self._collection_entries if key.startswith(COLLECTION_SOURCE + ":") else self.entries
+        )
+        return entries[key]
 
     def entry(self, key):
         with self._lock:
             self.refresh()
-            return self.entries[key].public(True)
+            return self._entry(key).public(True)
 
     def image(self, key):
         with self._lock:
             self.refresh()
-            entry = self.entries[key]
+            entry = self._entry(key)
             if not entry.preview or not entry.preview_root:
                 raise FileNotFoundError(key)
             # Re-check after indexing in case a directory link was changed.

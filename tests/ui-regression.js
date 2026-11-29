@@ -22,7 +22,7 @@ function mount(options = {}) {
         if (u.searchParams.has('random')) return response(entry(kind));
         return response({entries: [entry(kind), entry(kind, 'b')], total: 120, page: Number(u.searchParams.get('page') || 1), page_size: 60, category_tree: true, facets: {}, sources: [], warnings: []});
     });
-    closePanel = openLibrary({request, getText: options.getText || (() => ''), saved: options.saved, targetModel:options.targetModel ?? 'anima', onTargetChange:options.onTargetChange, browseState: options.browseState, editablePreview:options.editablePreview, loadLabel:options.loadLabel,
+    closePanel = openLibrary({request, getText: options.getText || (() => ''), saved: options.saved, targetModel:options.targetModel ?? 'anima', onTargetChange:options.onTargetChange, browseState: options.browseState, editablePreview:options.editablePreview, loadLabel:options.loadLabel, subscribeCollection:options.subscribeCollection,
         onLoad: (text, state) => {loaded = {text, state};}});
     return {request, loaded: () => loaded};
 }
@@ -479,6 +479,76 @@ test('模型库是唯一日常选择器；旧来源筛选不再隐藏其他库',
     button('服饰').click();await tick();button('角色').click();await tick();
     assert(picker.value==='krea2', '切页签后模型库选择丢失');
     assert(urls.filter(url=>url.includes('/index?')).slice(-3).every(url=>new URL(url,location.origin).searchParams.get('target_model')==='krea2'), '三个页签没有共用模型库范围');
+});
+
+const collected = id => ({...entry('content', id), key: `user_collected:${id}`, category: '灵感/构图'});
+const collectionSource = count => ({id:'user_collected', label:'我的灵感收藏', status:'ready', count, kinds:count ? ['content'] : []});
+
+test('内容和灵感收藏保留各自的搜索及筛选；空库可以进入', async () => {
+    const queries = [];
+    const browseState = {kind:'content', content:{q:'旧词', page:2, filters:{category:['普通']}},
+        user_collected:{q:'收藏词', filters:{category:['灵感']}}};
+    const request = async url => {
+        const params = new URL(url, location.origin).searchParams;
+        queries.push(params);
+        const isCollection = params.get('source') === 'user_collected';
+        return response({entries:isCollection ? [] : [entry('content')], total:isCollection ? 0 : 120,
+            page:Number(params.get('page')), page_size:60, facets:{}, sources:[collectionSource(0)], warnings:[]});
+    };
+    mount({request, browseState}); await tick();
+    assert(!queries.at(-1).has('source') && cards()[0].dataset.key === 'content:a', '普通内容的查询范围变化');
+    button('我的灵感收藏').click(); await tick();
+    let query = queries.at(-1);
+    assert(query.get('source') === 'user_collected' && query.get('kind') === 'content', '没有查询独立收藏源');
+    assert(query.get('q') === '收藏词' && query.get('category') === '灵感', '收藏搜索或分类被普通内容覆盖');
+    assert(cards().length === 0 && document.querySelector('.soda-status').textContent.includes('还没有灵感收藏'), '空库没有显示专用状态');
+    assert(button('我的灵感收藏').getAttribute('aria-pressed') === 'true', '专用入口未标记为活动');
+    button('内容').click(); await tick();
+    query = queries.at(-1);
+    assert(!query.has('source') && query.get('q') === '旧词' && query.get('category') === '普通' && query.get('page') === '2', '离开收藏后未恢复普通内容浏览位置');
+    button('我的灵感收藏').click(); await tick(); closePanel();
+    mount({request, browseState}); await tick();
+    assert(queries.at(-1).get('source') === 'user_collected' && queries.at(-1).get('q') === '收藏词', '重新打开时丢失收藏浏览位置');
+});
+
+test('收藏消息只刷新收藏列表，保留筛选、页码、草稿和在途点选', async () => {
+    const queries = [], updates = new EventTarget();
+    const rows = Array.from({length:59}, (_, index) => collected(`item_${index}`));
+    let resolveEntry, unsubscribeCalled = false;
+    mount({browseState:{kind:'content', user_collected:{q:'关键词', page:2, filters:{category:['灵感']}}},
+        subscribeCollection: listener => {
+            updates.addEventListener('collected', listener);
+            return () => {unsubscribeCalled = true; updates.removeEventListener('collected', listener);};
+        },
+        request:async url => {
+            const {pathname, searchParams: params} = new URL(url, location.origin);
+            if (pathname.endsWith('/entry')) return new Promise(resolve => {resolveEntry = resolve;});
+            if (pathname.startsWith('/userdata/')) return response({}, 404);
+            assert(pathname.endsWith('/index'), '事件重复请求后端重建索引');
+            queries.push(params);
+            const isCollection = params.get('source') === 'user_collected';
+            return response({entries:isCollection ? rows : [entry('content')], total:isCollection ? rows.length + 60 : 1,
+                page:Number(params.get('page')), page_size:60, facets:{category:{'灵感/构图':rows.length}}, sources:[collectionSource(rows.length)], warnings:[]});
+        }});
+    await tick();
+    updates.dispatchEvent(new Event('collected')); await tick();
+    assert(queries.length === 1, '收藏消息刷新了普通内容');
+    button('我的灵感收藏').click(); await tick();
+    const editor = document.querySelector('.soda-preview'); editor.textContent = '保留手改'; editor.dispatchEvent(new Event('input'));
+    const grid = document.querySelector('.soda-grid'); grid.scrollTop = 120;
+    const scroll = grid.scrollTop;
+    cards()[6].click(); assert(resolveEntry, '缺少迟到的点选请求');
+    rows.push(collected('new'));
+    updates.dispatchEvent(new Event('collected'));
+    assert(cards().length === 59 && grid.getAttribute('aria-busy') === 'false', '静默刷新提前清空素材列表');
+    await tick();
+    const refreshed = queries.at(-1);
+    assert(refreshed.get('source') === 'user_collected' && refreshed.get('q') === '关键词' && refreshed.get('category') === '灵感' && refreshed.get('page') === '2', '静默刷新改变了浏览条件');
+    assert(cards().at(-1).dataset.key === 'user_collected:new' && grid.scrollTop === scroll, '新卡片未显示或滚动位置被重置');
+    resolveEntry(response(rows[6])); await tick();
+    assert(cards()[6].getAttribute('aria-pressed') === 'true' && preview() === '保留手改', '刷新取消了在途点选或覆盖预览手改');
+    closePanel();
+    assert(unsubscribeCalled, '关闭面板后未注销收藏消息监听');
 });
 
 test('同类多选、逐条权重与键盘排序进入快照并恢复', async () => {

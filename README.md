@@ -1,6 +1,6 @@
 # ComfyUI-Soda-Prompt-Library
 
-在 ComfyUI 中看图选择角色、服饰和内容，独立 Soda 节点展示所选素材的缩略图、名称和权重，导入 Impact 后编辑提示词。只读本地素材库，保存工作流中的组合快照。
+在 ComfyUI 中看图选择角色、服饰和内容，独立 Soda 节点展示所选素材的缩略图、名称和权重，导入 Impact 后编辑提示词。只读浏览已有的本地素材库，保存工作流中的组合快照，也可通过独立节点将图片和提示词写入自建收藏库。
 
 ## 使用方式
 
@@ -39,7 +39,7 @@
 git clone https://github.com/cOkieeman/ComfyUI-Soda-Prompt-Library.git
 ```
 
-**从 0.1.x 升级到 0.2.0 也需要重启 ComfyUI，再强制刷新浏览器（Ctrl+F5）**，以加载父分类包含子分类的查询逻辑。仅刷新页面时，叶分类仍可使用，点击父分类会提示重启。运行时只使用 Python 标准库与 ComfyUI 已有的 aiohttp，不需要额外 pip 安装。
+**从 0.1.x 升级到 0.2.0 也需要重启 ComfyUI，再强制刷新浏览器（Ctrl+F5）**，以加载父分类包含子分类的查询逻辑。仅刷新页面时，叶分类仍可使用，点击父分类会提示重启。普通素材浏览使用 Python 标准库与 ComfyUI 已有的 aiohttp。收藏和反推也使用 ComfyUI 自带的 NumPy 与 Pillow。
 
 升级到 **0.3.0** 同样需要重启 ComfyUI 并刷新页面，加载模型筛选接口；旧服务会明确提示重启，不会静默忽略模型筛选。刷新前先保存正在编辑的工作流。
 
@@ -58,17 +58,33 @@ git clone https://github.com/cOkieeman/ComfyUI-Soda-Prompt-Library.git
 
 Neons 只读取明确配置的 family 映射，避免把画师或画风当成角色。完整配置见 [数据格式与接入](docs/数据格式.md)。Aaalice 和 Neons 原有文件不会被迁移、修改或删除。
 
+## 灵感收藏与本地反推
+
+`Soda 一键收藏入库` 接收单张图片和提示词，将原文与 WebP 预览保存到独立收藏库。添加下方对象到 `config.json` 的 `json_sources` 数组，并把示例路径替换为自己的绝对路径。两个目录必须是同一个专用目录下的 `library` 和 `previews`，且不能与其他库重叠。首次收藏会创建所需目录。完成后可在提示词库的“内容”页打开“我的灵感收藏”。
+
+```json
+{
+  "id": "user_collected",
+  "label": "我的灵感收藏",
+  "kind": "content",
+  "directory": "D:/your-collection/library",
+  "preview_directory": "D:/your-collection/previews"
+}
+```
+
+如需从单张图片生成英文提示词，可使用 `Soda 黄金6槽位本地反推`，并把输出连到收藏节点。该节点复用 Soda 提示词工作流的本地 Qwen 配置。先在提示词工作流设置 Qwen3.5 GGUF 主模型、视觉投影和独立运行库，配置保存在当前 ComfyUI 的 `user/soda_prompt_workflow/local_vlm.json`。[本地 Qwen 配置说明](https://github.com/cOkieeman/ComfyUI-Soda-Prompt-Workflow/blob/main/LOCAL-QWEN.md)
+
 ## 图片和数据格式
 
 每条记录的 `preview` 指向本地图片，例如 `garden_001.webp`，相对于配置的 `preview_directory`。推荐 WebP、宽度 512px；支持 PNG、JPG、WebP、GIF。点击卡片后按“查看大图”，按 Escape 或“关闭大图”返回。
 
-没有图片时填 `null`，显示“暂无预览”。节点不生成预览图，也不自动下载图片。工作流保存文字和组合快照，不嵌入图片；跨机器使用时需另带库和图片文件。
+没有图片时填 `null`，显示“暂无预览”。浏览节点只显示已有预览图。工作流保存文字和组合快照，不嵌入图片；跨机器使用时需另带库和图片文件。
 
 JSON 用 `schema: 1`。优先提供完整 `text`，也兼容原有 `subject` + `tags`。详见 [格式说明与可复制模板](docs/数据格式.md)。
 
 ## 接入现有工作流
 
-节点只有一个 STRING 输出，可接收字符串的正文处理节点均可连接。
+Soda 提示词库节点有一个 STRING 输出，可连接到接收字符串的正文处理节点。
 
 对于 **ImpactWildcardEncode**，把 `populated_text` 转成输入并连接本节点，模式设为 **fixed**。不要只连接 `wildcard_text`：Impact 实际执行读取的是 `populated_text`，前端 populate 行为可能覆盖或留下旧文本。
 
@@ -84,7 +100,7 @@ Soda 提示词库 [手改正文]
 
 ## 边界
 
-- 不自动拆分角色与服装、不去重、不清理冲突词、不加载 LoRA、不调用 LLM。
+- Soda 提示词库节点按原文组合提示词。角色与服装拆分、去重、冲突词清理及 LoRA 加载由工作流其他节点或用户处理。
 - 选中条目可查看使用条件、预览 LoRA/权重/触发词及限制；这些说明与正文分开，是否加载模型由用户决定。
 - 多人物服装绑定交给 VRP 等分区工作流，本节点不保证人物与服装对应关系。
 - “刷新库”只更新可浏览素材。重新点选条目才采用当前版本，重新载入仍需确认正文替换。

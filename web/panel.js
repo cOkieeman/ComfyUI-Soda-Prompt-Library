@@ -4,6 +4,7 @@ import {usageLines} from "./usage.js";
 import {modelNames, modelCaption, modelStatus, selectionProblem, filterCaption} from "./compatibility.js?v=0.4.4";
 
 const prefix = "/soda_prompt_library";
+const collectedSource = "user_collected";
 const filterLabels = {undress: "着装状态", intensity: "强度", scene: "场景", camera: "机位", focal: "焦段"};
 
 function element(tag, className, text) {
@@ -26,7 +27,7 @@ function pastePlainText(event) {
     document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
 }
 
-export function openLibrary({request, getText, saved, targetModel = saved?.target_model ?? "", onTargetChange = () => {}, browseState = {}, onLoad, onClose = () => {}, loadLabel = "载入正文", importProblem = () => "", editablePreview = true}) {
+export function openLibrary({request, getText, saved, targetModel = saved?.target_model ?? "", onTargetChange = () => {}, browseState = {}, onLoad, onClose = () => {}, loadLabel = "载入正文", importProblem = () => "", editablePreview = true, subscribeCollection = () => {}}) {
     const oldFocus = document.activeElement;
     const dialog = element("dialog", "soda-library");
     dialog.setAttribute("aria-label", "Soda 提示词库");
@@ -35,13 +36,15 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
     let showOther = false, draftText = editablePreview && typeof saved?.draft_text === "string" ? saved.draft_text : compose(selection, target);
     let draftDirty = draftText !== compose(selection, target);
     let kind = kinds.includes(browseState.kind) ? browseState.kind : "character";
-    const initialView = viewFor(kind);
+    let inCollection = kind === "content" && browseState.inCollection === true;
+    const initialView = viewFor();
     let page = initialView.page, detail = null;
     let filters = initialView.filters, total = 0, queryId = 0, detailId = 0, controller;
     let loading = true, desiredScroll = initialView.scrollTop, facets = {};
     let pendingFilterScroll = initialView.filterScroll;
     let categoryTreeSupported = false;
     let closed = false, searchTimer, closeImage, closeText;
+    let collectionDirty = false, collectionRefreshing = false;
     let choiceQueue = Promise.resolve(), selectionEpoch = 0;
     const heading = element("header", "soda-head");
     const headingText = element("div");
@@ -52,6 +55,7 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
         closed = true;
         clearTimeout(searchTimer);
         controller?.abort();
+        unsubscribeCollection?.();
         closeImage?.();
         closeText?.();
         dialog.close();
@@ -73,6 +77,7 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
         onTargetChange(target);
         filters = {}; page = 1;
         for (const item of kinds) delete browseState[item];
+        delete browseState[collectedSource];
         categories.clearSearch(); updateSelection(); if (detail) inspect(detail); query();
     });
     otherModels.addEventListener("change", () => {showOther = otherModels.checked; page = 1; query();});
@@ -88,26 +93,7 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
     tabs.setAttribute("aria-label", "素材类型");
     const tabButtons = {};
     for (const item of kinds) {
-        tabButtons[item] = button(labels[item], () => {
-            if (item === kind && !loading) return;
-            saveView();
-            kind = item;
-            const view = viewFor(kind);
-            page = view.page; filters = view.filters; search.value = view.q;
-            categories.setState(view.categoryView); filterBox.open = view.filtersOpen;
-            filterBox.hidden = kind !== "content";
-            pendingFilterScroll = view.filterScroll;
-            facets = {}; renderFilters(facets, {});
-            detailId++; detail = null; raw.value = ""; copy.disabled = true; enlarge.disabled = true;
-            renderUsage(null);
-            detailTitle.textContent = "条目原文";
-            detailModel.textContent = ""; tryAnyway.hidden = true;
-            const picked = selection.findLast(entry => entry.kind === kind);
-            if (picked) inspect(picked);
-            for (const k of kinds) tabButtons[k].setAttribute("aria-pressed", String(k === kind));
-            random.hidden = kind !== "content";
-            query(view.scrollTop);
-        });
+        tabButtons[item] = button(labels[item], () => switchView(item));
         tabButtons[item].setAttribute("aria-pressed", String(item === kind));
         tabs.append(tabButtons[item]);
     }
@@ -150,7 +136,10 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
         finally {if (!closed && ticket === detailId) random.disabled = total === 0;}
     });
     random.hidden = kind !== "content";
-    toolbar.append(search, modelLabel, refresh, random);
+    const collectionToggle = button("我的灵感收藏", () => switchView("content", !inCollection), "soda-collection-toggle");
+    collectionToggle.hidden = kind !== "content";
+    collectionToggle.setAttribute("aria-pressed", String(inCollection));
+    toolbar.append(search, modelLabel, refresh, random, collectionToggle);
 
     const body = element("div", "soda-body");
     const browse = element("section", "soda-browse");
@@ -266,18 +255,52 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
     document.body.append(dialog);
     dialog.showModal();
     updateSelection();
-    const initialEntry = selection.findLast(entry => entry.kind === kind);
+    const initialEntry = selectedForView();
     if (initialEntry) inspect(initialEntry);
+    const unsubscribeCollection = subscribeCollection(() => {
+        if (!inCollection || closed) return;
+        collectionDirty = true;
+        refreshCollection();
+    });
     query(initialView.scrollTop); checkSaved(); search.focus();
 
-    function viewFor(item) {
-        const stored = browseState[item] ?? {};
+    function selectedForView() {
+        return selection.findLast(entry => entry.kind === kind &&
+            (kind !== "content" || entry.key.startsWith(collectedSource + ":") === inCollection));
+    }
+    function switchView(nextKind, nextCollection = false) {
+        if (nextKind === kind && nextCollection === inCollection && !loading) return;
+        saveView();
+        kind = nextKind;
+        inCollection = nextCollection;
+        collectionDirty = false;
+        const view = viewFor();
+        page = view.page; filters = view.filters; search.value = view.q;
+        categories.setState(view.categoryView); filterBox.open = view.filtersOpen;
+        filterBox.hidden = kind !== "content";
+        pendingFilterScroll = view.filterScroll;
+        facets = {}; renderFilters(facets, {});
+        detailId++; detail = null; raw.value = ""; copy.disabled = true; enlarge.disabled = true;
+        renderUsage(null);
+        detailTitle.textContent = "条目原文";
+        detailModel.textContent = ""; tryAnyway.hidden = true;
+        const picked = selectedForView();
+        if (picked) inspect(picked);
+        for (const item of kinds) tabButtons[item].setAttribute("aria-pressed", String(item === kind));
+        random.hidden = kind !== "content";
+        collectionToggle.hidden = kind !== "content";
+        collectionToggle.setAttribute("aria-pressed", String(inCollection));
+        query(view.scrollTop);
+    }
+    function viewFor() {
+        const stored = browseState[inCollection ? collectedSource : kind] ?? {};
         return {page: 1, filters: {}, q: "", scrollTop: 0, filtersOpen: false, filterScroll: {},
             ...stored, categoryView: stored.categoryView ?? {q: stored.categoryQuery ?? "", scrollTop: stored.filterScroll?.category ?? 0}};
     }
     function saveView() {
         browseState.kind = kind;
-        browseState[kind] = {page, filters, q: search.value, categoryView: categories.getState(),
+        browseState.inCollection = inCollection;
+        browseState[inCollection ? collectedSource : kind] = {page, filters, q: search.value, categoryView: categories.getState(),
             scrollTop: loading ? desiredScroll : grid.scrollTop, filtersOpen: filterBox.open,
             filterScroll: pendingFilterScroll ?? captureFilterScroll()};
     }
@@ -444,6 +467,7 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
     }
     function params(roll = false) {
         const result = new URLSearchParams({kind, q: search.value, page: String(page)});
+        if (inCollection) result.set("source", collectedSource);
         if (target) result.set("target_model", target);
         if (showOther) result.set("model_scope", "all");
         if (roll) result.set("random", "1");
@@ -509,21 +533,40 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
         pageText.textContent = "—";
         status.textContent = "正在读取素材…";
     }
-    async function query(scrollTop = 0) {
+    function refreshCollection() {
+        if (closed || !inCollection || loading || collectionRefreshing || !collectionDirty) return;
+        collectionDirty = false;
+        collectionRefreshing = true;
+        query(0, true).finally(() => {
+            collectionRefreshing = false;
+            refreshCollection();
+        });
+    }
+    async function query(scrollTop = 0, quiet = false) {
         if (closed) return;
-        desiredScroll = scrollTop;
-        clearTimeout(searchTimer);
-        invalidateBrowse(); controller = new AbortController();
+        if (!quiet) {
+            desiredScroll = scrollTop;
+            clearTimeout(searchTimer);
+            invalidateBrowse();
+        }
+        controller = new AbortController();
         const ticket = queryId;
         try {
-            const result = await json(prefix + "/index?" + params(), {signal: controller.signal});
+            const result = await json(prefix + "/index?" + params(), {signal: controller.signal, cache: quiet ? "no-store" : undefined});
             if (closed || ticket !== queryId) return;
             if (target && result.model_filtering !== true) throw new Error("请重启 ComfyUI 以启用模型适配筛选。");
+            const focusedCard = quiet && grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+            const scroll = quiet ? grid.scrollTop : scrollTop;
+            const randomPending = quiet && total > 0 && random.disabled;
             total = result.total; page = result.page;
-            status.textContent = total ? `找到 ${total.toLocaleString()} 条 · 当前展示 ${result.entries.length} 条` :
+            const collection = inCollection && result.sources.find(source => source.id === collectedSource);
+            const statusText = total ? `找到 ${total.toLocaleString()} 条 · 当前展示 ${result.entries.length} 条` :
+                inCollection && collection?.status !== "ready" ? "灵感收藏库暂不可用。" :
+                inCollection && collection.count === 0 ? "还没有灵感收藏。" :
                 target && kind === "content" && !showOther ? `没有匹配的 ${modelNames[target]} 已验证内容。可更换模型库、分类或搜索条件。` : "没有匹配的素材。可更换筛选，或查看下方数据源状态。";
+            if (status.textContent !== statusText) status.textContent = statusText;
             pageText.textContent = `${page} / ${Math.max(1, Math.ceil(total / result.page_size))}`;
-            previous.disabled = page <= 1; next.disabled = page * result.page_size >= total; random.disabled = total === 0;
+            previous.disabled = page <= 1; next.disabled = page * result.page_size >= total; random.disabled = total === 0 || randomPending;
             categoryTreeSupported = result.category_tree === true;
             facets = result.facets; renderFilters(facets, pendingFilterScroll ?? captureFilterScroll()); pendingFilterScroll = null;
             grid.replaceChildren();
@@ -551,14 +594,18 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
                 grid.append(card);
             }
             grid.setAttribute('aria-busy', 'false');
-            markSelected(); grid.scrollTop = scrollTop; loading = false;
+            markSelected(); grid.scrollTop = scroll; loading = false;
+            if (focusedCard) [...grid.children].find(card => card.dataset.key === focusedCard)?.focus({preventScroll: true});
             warnings.replaceChildren();
             for (const s of result.sources) warnings.append(element("p", "", `${s.label}：${s.status === "ready" ? `${s.count} 条` : "不可用"}`));
             for (const warning of result.warnings) warnings.append(element("p", "soda-warning", warning));
         } catch (error) {
-            if (error.name !== "AbortError" && !closed && ticket === queryId) {
+            if (!quiet && error.name !== "AbortError" && !closed && ticket === queryId) {
                 grid.setAttribute('aria-busy', 'false'); status.textContent = error.message;
+                if (inCollection) loading = false;
             }
+        } finally {
+            if (!quiet && ticket === queryId) refreshCollection();
         }
     }
     async function checkSaved() {
