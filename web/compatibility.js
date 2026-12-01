@@ -23,6 +23,15 @@ export function selectionProblem(entry, target, allowDiscouraged = false) {
     return "";
 }
 
+export function combinationProblem(selection, target) {
+    if (!target) return "请先选择上方模型库，绑定工作流的模型系列。";
+    for (const entry of selection) {
+        const problem = selectionProblem(entry, target, entry.model_trial === target);
+        if (problem) return problem;
+    }
+    return "";
+}
+
 const translations = {
     nude: "裸身", clothed: "着装", partial: "部分着装", underwear: "内衣", bottomless: "下身未着装", topless: "上身未着装",
     bedroom: "卧室", bathroom: "浴室", hotel: "酒店", pool: "泳池", onsen: "温泉", tatami: "和室", shrine: "神社",
