@@ -1,12 +1,15 @@
 import {compose, restore} from "./model.js?v=0.4.5";
+import {combinationProblem} from "./compatibility.js?v=0.4.7";
 
 export function sodaImportProblem(source) {
     const selection = restore(source.properties.soda_library);
     if (!selection.length) return "请先在词库选择素材并应用组合";
     const text = source.widgets.find(widget => widget.name === "text").value ?? "";
-    const selectedText = compose(selection, source.properties.soda_model_family ?? source.properties.soda_library?.target_model).replace(/\r\n?/g, "\n");
+    const target = source.properties.soda_model_family ?? source.properties.soda_library?.target_model;
+    const selectedText = compose(selection, target).replace(/\r\n?/g, "\n");
     if (text.replace(/\r\n?/g, "\n") !== selectedText) return "所选素材与历史正文不同，请打开词库并应用当前组合后再导入";
-    return "";
+    // Workflows saved before model binding still use their matching text snapshot.
+    return target ? combinationProblem(selection, target) : "";
 }
 
 export function impactImportProblem(node) {

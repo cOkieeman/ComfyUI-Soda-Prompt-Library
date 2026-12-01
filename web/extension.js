@@ -1,8 +1,8 @@
 import {app} from "../../scripts/app.js";
 import {api} from "../../scripts/api.js";
-import {openLibrary} from "./panel.js?v=0.4.6";
+import {openLibrary} from "./panel.js?v=0.4.7";
 import {restore, labels, supportsPromptWeights} from "./model.js?v=0.4.5";
-import {impactTargets, impactTarget, impactPromptText, sodaImportProblem, impactImportProblem, importImpactText} from "./impact.js?v=0.4.5";
+import {impactTargets, impactTarget, impactPromptText, sodaImportProblem, impactImportProblem, importImpactText} from "./impact.js?v=0.4.7";
 
 const stylesheet = document.createElement("link");
 stylesheet.rel = "stylesheet";
@@ -98,6 +98,7 @@ app.registerExtension({
                     onTargetChange: family => {
                         this.graph?.beforeChange?.();
                         this.properties.soda_model_family = family;
+                        summary.render();
                         this.graph?.afterChange?.();
                         this.setDirtyCanvas(true, true);
                     },

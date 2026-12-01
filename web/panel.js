@@ -1,7 +1,7 @@
 import {compose, kinds, labels, restore, snapshot, supportsPromptWeights} from "./model.js?v=0.4.5";
 import {createCategories} from "./categories.js?v=0.3.0";
 import {usageLines} from "./usage.js";
-import {modelNames, modelCaption, modelStatus, selectionProblem, filterCaption} from "./compatibility.js?v=0.4.4";
+import {modelNames, modelCaption, modelStatus, selectionProblem, combinationProblem, filterCaption} from "./compatibility.js?v=0.4.7";
 
 const prefix = "/soda_prompt_library";
 const collectedSource = "user_collected";
@@ -312,10 +312,7 @@ export function openLibrary({request, getText, saved, targetModel = saved?.targe
     }
     function message(text) {feedback.textContent = text;}
     function loadProblem() {
-        const destinationProblem = importProblem();
-        if (destinationProblem) return destinationProblem;
-        if (!target) return "请先选择上方模型库，绑定工作流的模型系列。";
-        return selection.map(entry => selectionProblem(entry, target, entry.model_trial === target)).find(Boolean) ?? "";
+        return importProblem() || combinationProblem(selection, target);
     }
     function updateLoadState() {
         const problem = loadProblem();

@@ -71,6 +71,42 @@ test("legacy hidden text must match the visible material selection before import
     assert.match(sodaImportProblem(source), /选择素材/);
 });
 
+test("direct import checks every saved entry against the current model even when the text still matches", () => {
+    const role = {kind: "character", key: "local:role", text: "traveller"};
+    const content = {kind: "content", key: "local:scene", text: "evening street", models: {anima: "verified"}};
+    const source = {
+        properties: {soda_library: {version: 2, target_model: "anima", selection: [role, content]}},
+        widgets: [{name: "text", value: "traveller\n\nevening street"}],
+    };
+    assert.equal(sodaImportProblem(source), "");
+    source.properties.soda_model_family = "krea2";
+    assert.match(sodaImportProblem(source), /未验证适用于 Krea2/);
+    assert.equal(source.properties.soda_library.target_model, "anima");
+    assert.equal(source.widgets[0].value, "traveller\n\nevening street");
+    content.models.krea2 = "verified";
+    assert.equal(sodaImportProblem(source), "");
+    source.widgets[0].value = "manual edit";
+    assert.match(sodaImportProblem(source), /应用当前组合/);
+});
+
+test("direct import honors a confirmed trial only for its model and only for characters or outfits", () => {
+    const entry = {kind: "outfit", key: "local:dress", text: "dress", models: {anima: "not_recommended", moss: "not_recommended"}, model_trial: "anima"};
+    const source = {
+        properties: {soda_library: {version: 2, target_model: "anima", selection: [entry]}},
+        widgets: [{name: "text", value: "dress"}],
+    };
+    for (const kind of ["outfit", "character"]) {
+        entry.kind = kind;
+        source.properties.soda_model_family = "anima";
+        assert.equal(sodaImportProblem(source), "");
+        source.properties.soda_model_family = "moss";
+        assert.match(sodaImportProblem(source), /MOSS 上不推荐/);
+    }
+    entry.kind = "content";
+    source.properties.soda_model_family = "anima";
+    assert.match(sodaImportProblem(source), /未验证适用于 Anima/);
+});
+
 test("linked or removed targets reject an import before modifying any values", () => {
     const node = target();
     node.inputs = [{name: "populated_text", link: 19}];
